@@ -7,6 +7,35 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  MISE_OVERRIDE_CONFIG_FILENAMES: mise.ci.toml
+
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v4
+        with:
+          cache: true
+      - name: Install dependencies
+        run: mise run install-ci
+      - name: Pre-commit
+        run: mise run pre-commit-ci
+
   test:
-    uses: feuerstein-org/seilbahn/.github/workflows/test.yml@v2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v4
+        with:
+          cache: true
+      - name: Install dependencies
+        run: mise run install-ci
+      - name: Run Python tests
+        run: mise run test-ci
+      - name: Build and test the npm package
+        run: mise run test-package-ci

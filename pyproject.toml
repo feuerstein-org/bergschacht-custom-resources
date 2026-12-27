@@ -20,6 +20,7 @@ dev = [
     "pytest-mock",
     "boto3",
     "boto3-stubs[s3tables]",
+    "pyiceberg[sql-sqlite]",
 ]
 
 [tool.coverage.run]
@@ -80,5 +81,5 @@ typeCheckingMode = "strict"
 
 executionEnvironments = [
     { root = "tests", reportPrivateUsage = false },
-    { root = "packages/s3tables-table-manager", extraPaths = ["packages/s3tables-table-manager/src"] }
+    { root = "packages/s3tables-schema-manager", extraPaths = ["packages/s3tables-schema-manager/src"] }
 ]

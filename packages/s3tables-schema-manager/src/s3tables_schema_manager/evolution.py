@@ -93,7 +93,7 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
                 if col.required:
                     raise ValueError(
                         f"Cannot add new required column '{col.name}' without a default value: "
-                        "pyiceberg does not support this operation, and s3tables-table-manager "
+                        "pyiceberg does not support this operation, and s3tables-schema-manager "
                         "does not currently support setting default values."
                     )
 
@@ -111,7 +111,7 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
                         f"Cannot make existing optional column '{col.name}' required: "
                         "pyiceberg does not support promoting an optional column to "
                         "required without setting a default value, "
-                        "this is currently not supported by s3tables-table-manager"
+                        "this is currently not supported by s3tables-schema-manager"
                     )
 
                 # Setting doc to None doesn't clear it, need to explicitly set to empty string
@@ -134,7 +134,7 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
                             "drop the column and re-add it with the new type - note this "
                             "discards the column's existing data. Type promotions for complex types "
                             "(e.g. list<int> -> list<long>) are supported by Iceberg but are not "
-                            "implemented by s3tables-table-manager."
+                            "implemented by s3tables-schema-manager."
                         )
                     # Identical type (modulo field ids): only the doc may have changed.
                     update.update_column(col.name, doc=doc)
@@ -200,6 +200,8 @@ def apply_partition_spec(txn: Transaction, partition_spec: list[PartitionFieldDe
     Reconcile the table's partition spec with the desired definition.
 
     * Missing partition fields are **added**.
+    * Partition fields whose name changed are **renamed**. Default names contain the
+      column name, so this also happens when the column is renamed.
     * Partition fields present in the table but absent from *partition_spec*
       are **removed** (voided).
     """
@@ -208,16 +210,29 @@ def apply_partition_spec(txn: Transaction, partition_spec: list[PartitionFieldDe
         for f in txn.table_metadata.spec().fields
         if not isinstance(f.transform, VoidTransform)  # pyright: ignore[reportUnknownMemberType]
     }
-    desired_names: set[str] = set()
+    desired_names = {part.resolved_name for part in partition_spec}
 
     with txn.update_spec() as spec_update:
         for part in partition_spec:
             transform = part.iceberg_transform
             name = part.resolved_name
-            desired_names.add(name)
+            source_id = txn.table_metadata.schema().find_field(part.source_column).field_id
+            # The same field under a name that is no longer wanted, so it was renamed
+            old_name = next(
+                (
+                    f.name
+                    for f in current_fields.values()
+                    if f.source_id == source_id and f.transform == transform and f.name not in desired_names  # pyright: ignore[reportUnknownMemberType]
+                ),
+                None,
+            )
 
-            # Add new partition fields / update transform if changed
-            if name not in current_fields:
+            # Add new partition fields / update name or transform if changed
+            if name not in current_fields and old_name:
+                logger.info("Renaming partition field %s -> %s", old_name, name)
+                spec_update.rename_field(old_name, name)
+                desired_names.add(old_name)  # Renamed, so don't remove it below
+            elif name not in current_fields:
                 logger.info(
                     "Adding partition field %s (%s) on column %s",
                     name,
@@ -231,17 +246,16 @@ def apply_partition_spec(txn: Transaction, partition_spec: list[PartitionFieldDe
                 )
             else:  # If not...
                 existing = current_fields[name]
-                new_source_id = txn.table_metadata.schema().find_field(part.source_column).field_id
 
                 # Check if either the source column or the transform has changed.
                 # If so, we have to remove and re-add the field, this is because pyiceberg
                 # does not support updating the source column or transform of an existing partition field.
-                if existing.source_id != new_source_id or existing.transform != transform:  # pyright: ignore[reportUnknownMemberType]
+                if existing.source_id != source_id or existing.transform != transform:  # pyright: ignore[reportUnknownMemberType]
                     logger.info(
                         "Updating partition field %s: removing and re-adding with new source id/transform "
                         "(id=%s, transform=%s)",
                         name,
-                        new_source_id,
+                        source_id,
                         transform,
                     )
                     spec_update.remove_field(name)

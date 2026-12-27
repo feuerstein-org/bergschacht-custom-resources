@@ -4,44 +4,59 @@
 python = "3.14"
 uv = "latest"
 pre-commit = "latest"
+node = "24"
+pnpm = "10.28.0"
 
 [tasks.install-ci]
 description = "Install dependencies for CI"
-run = "uv sync --all-packages --all-extras --dev"
+run = ["uv sync --locked --all-packages --all-extras --dev", "pnpm --dir cdk install --frozen-lockfile"]
 
 [tasks.pre-commit-ci]
 description = "Run pre-commit hooks (CI only)"
 run = "pre-commit run --all-files"
 
 [tasks.build-lambda]
-description = "Install a package and its dependencies into dist/<package> for the Lambda zip"
-usage = '''
-arg "<package>" help="Package to build the Lambda contents for"
-'''
+description = "Build the locked Lambda asset included in the npm package"
 run = '''
-OUTPUT_DIR="dist/${usage_package}"
-rm -rf "$OUTPUT_DIR"
-uv pip install \
-    --target "$OUTPUT_DIR" \
-    --python python3.14 \
-    "./packages/${usage_package}"
+set -e
+# Outside the repo, so pyright doesn't check the bundled dependencies.
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+zip="$PWD/cdk/assets/s3tables-schema-manager.zip"
+mkdir -p cdk/assets
+uv export --locked --quiet --no-dev --no-editable --package s3tables-schema-manager -o "$build/requirements.txt"
+# Fetch wheels for Lambda's platform (Amazon Linux 2023, x86_64), not the build machine's.
+# The refresh is needed because uv otherwise reuses a cached build of our own package.
+uv pip install --target "$build/lambda" --python 3.14 --python-platform x86_64-manylinux_2_34 \
+    --only-binary :all: --no-binary s3tables-schema-manager --refresh-package s3tables-schema-manager \
+    -r "$build/requirements.txt"
+cd "$build/lambda" && python -m zipfile -c "$zip" *
 '''
 
 [tasks.test-ci]
-description = "Run tests with coverage in CI for a specific package"
-usage = '''
-arg "[package]" help="Package to run tests for"
-'''
-run = '''
-if [ -z "${usage_package:-}" ]; then
-    echo "Error: No package specified. Please provide a package name." >&2
-    exit 1
-fi
-if [ ! -d "packages/${usage_package}/tests" ]; then
-    echo "No tests directory for ${usage_package}, skipping"
-    exit 0
-fi
-echo "Running tests for package: ${usage_package}"
-uv run --package ${usage_package} coverage run -m pytest "packages/${usage_package}/tests"
-uv run --package ${usage_package} coverage report --fail-under=80
-'''
+description = "Run Python tests (CI only)"
+run = [
+    "uv run --locked --all-packages coverage run -m pytest packages",
+    "uv run --locked --all-packages coverage report --fail-under=80",
+]
+
+[tasks.test-package-ci]
+description = "Build, test and pack the npm package (CI only)"
+run = [
+    "mise run build-lambda",
+    "pnpm --dir cdk run build",
+    "pnpm --dir cdk run typecheck",
+    "pnpm --dir cdk run test:coverage",
+    "rm -rf dist/npm && mkdir -p dist/npm && npm pack ./cdk --pack-destination dist/npm",
+    # The Lambda handler imports using only what's in the zip.
+    '''
+    set -e
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    python -m zipfile -e cdk/assets/s3tables-schema-manager.zip "$tmp"
+    AWS_REGION=eu-west-1 python -ISc "import sys; sys.path.insert(0, '$tmp'); import s3tables_schema_manager.handler"
+    ''',
+    # The compiled npm package loads through its public name, from both ES modules and CommonJS.
+    '''cd cdk && node -e "import('@feuerstein-org/s3tables-schema-manager')"''',
+    '''cd cdk && node -e "require('@feuerstein-org/s3tables-schema-manager')"''',
+]
