@@ -29,6 +29,8 @@ bergschacht-custom-resources/
 
 ### s3tables-schema-manager
 
+There's currently no way to manage and evolve S3Tables schema in CDK - this package solves this!
+
 CDK Custom Resource that **owns the full Iceberg table lifecycle** on S3 Tables: it creates tables on `Create`, evolves schema / partition spec / sort order on `Update`, and drops the table on `Delete`. The CDK schema definition is the source of truth - columns, partition specs, and sort orders are fully reconciled using [PyIceberg](https://py.iceberg.apache.org/).
 
 **Lambda handler:** `s3tables_schema_manager.handler.handler`

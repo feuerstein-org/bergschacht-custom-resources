@@ -1,6 +1,6 @@
 {
   "name": "@feuerstein-org/s3tables-schema-manager",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "AWS CDK constructs and bundled Lambda for managing Iceberg tables on S3 Tables",
   "license": "MIT",
   "type": "module",
@@ -55,12 +55,12 @@
     "@vitest/coverage-v8": "^3.2.7",
     "aws-cdk-lib": "2.268.0",
     "constructs": "10.6.0",
-    "eslint": "^10.10.0",
-    "eslint-plugin-awscdk": "^4.4.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-awscdk": "^4.4.7",
     "eslint-plugin-jsdoc": "^63.3.3",
-    "prettier": "^3.9.6",
+    "prettier": "^3.10.3",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.69.0",
+    "typescript-eslint": "^8.79.0",
     "vitest": "^3.2.7"
   }
 }

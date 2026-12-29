@@ -103,32 +103,12 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
             col_type = col.iceberg_type
 
             if col.name not in current_fields:
-                if col.required:
-                    raise ValueError(
-                        f"Cannot add new required column '{col.name}' without a default value: "
-                        "pyiceberg does not support this operation, and s3tables-schema-manager "
-                        "does not currently support setting default values."
-                    )
-
                 logger.info("Adding column %s (%s)", col.name, col.type)
                 update.add_column(col.name, col_type, doc=col.doc, required=col.required)
             else:
                 existing = current_fields[col.name]
 
-                # Adjust nullability
-                if not col.required and existing.required:
-                    logger.info("Making column %s optional", col.name)
-                    update.make_column_optional(col.name)
-                elif col.required and not existing.required:
-                    raise ValueError(
-                        f"Cannot make existing optional column '{col.name}' required: "
-                        "pyiceberg does not support promoting an optional column to "
-                        "required without setting a default value, "
-                        "this is currently not supported by s3tables-schema-manager"
-                    )
-
                 # Setting doc to None doesn't clear it, need to explicitly set to empty string
-                # We also ignore nested docs
                 doc = "" if col.doc is None and existing.doc is not None else col.doc
 
                 # pyiceberg's update_column only accepts a `field_type` for columns whose
@@ -136,9 +116,9 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
                 # is not a primitive" for any non-primitive (list/map/struct) column, even
                 # when the type is unchanged. The Iceberg spec likewise has no in-place type
                 # evolution for complex types. So only feed `field_type` to pyiceberg for
-                # primitive columns, for complex columns we reconcile docs only.
+                # primitive columns, for complex columns we reconcile nullability and docs only.
                 if existing.field_type.is_primitive:
-                    update.update_column(col.name, field_type=col_type, doc=doc)
+                    update.update_column(col.name, field_type=col_type, required=col.required, doc=doc)
                 else:
                     if _type_shape(existing.field_type) != _type_shape(col_type):
                         raise ValueError(
@@ -150,8 +130,8 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
                             "(e.g. list<int> -> list<long>) are supported by Iceberg but are not "
                             "implemented by s3tables-schema-manager."
                         )
-                    # Identical type (modulo field ids and nested docs): only the doc may have changed.
-                    update.update_column(col.name, doc=doc)
+                    # Identical type (modulo field ids and nested docs): only nullability or the doc may have changed.
+                    update.update_column(col.name, required=col.required, doc=doc)
 
         # Remove columns not in the desired schema
         for name in current_fields:
