@@ -1,6 +1,6 @@
 {
   "name": "@feuerstein-org/s3tables-schema-manager",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "AWS CDK constructs and bundled Lambda for managing Iceberg tables on S3 Tables",
   "license": "MIT",
   "type": "module",

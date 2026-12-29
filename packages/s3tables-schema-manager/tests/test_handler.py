@@ -13,6 +13,7 @@ from pyiceberg.catalog.memory import InMemoryCatalog
 from pyiceberg.exceptions import TableAlreadyExistsError
 from pyiceberg.types import IntegerType
 from s3tables_schema_manager import handler as module
+from s3tables_schema_manager.types import parse_iceberg_type
 
 TABLE = "ns.events"
 PHYSICAL_ID = "bucket-arn|ns|events"
@@ -111,6 +112,92 @@ def test_update_evolves_schema(catalog: Catalog) -> None:
         assert schema.find_field("renamed").field_id == value_id
         assert str(schema.find_field("renamed").field_type) == "long"
         assert not schema.find_field("id").required
+
+
+LEVELS = "list<struct<px:decimal(18,8),sz:decimal(18,8),n:int>>"
+
+
+def _nested_ids(catalog: Catalog) -> list[int]:
+    """Return the ids of all fields, including nested ones. Fails on duplicate ids."""
+    schema = catalog.load_table(TABLE).schema()
+    ids = [schema.find_field(name).field_id for name in schema.column_names]
+    assert len(ids) == len(set(ids))
+    return ids
+
+
+def test_struct_column(catalog: Catalog) -> None:
+    """A struct column is created, left alone when unchanged, and accepts only doc changes."""
+    # `id` comes first so that the nested ids differ from the parser's placeholders
+    columns = [{"name": "id", "type": "string"}, {"name": "bids", "type": LEVELS}]
+    _invoke("Create", {"columns": columns})
+    created = catalog.load_table(TABLE)
+    ids = _nested_ids(catalog)
+    assert len(ids) == 6  # id, bids, element, px, sz, n
+    # No required fields
+    assert not created.schema().find_field("bids.px").required
+
+    _invoke("Update", {"columns": columns})
+    assert catalog.load_table(TABLE).metadata_location == created.metadata_location
+
+    _invoke("Update", {"columns": [columns[0], {**columns[1], "doc": "Best first"}]})
+    assert catalog.load_table(TABLE).schema().find_field("bids").doc == "Best first"
+    assert _nested_ids(catalog) == ids
+
+    with catalog.load_table(TABLE).update_schema() as update:
+        update.update_column(("bids", "element", "px"), doc="Price")  # added outside CDK
+    _invoke("Update", {"columns": columns})
+
+    changed = {"name": "bids", "type": LEVELS.replace("n:int", "n:long")}
+    with pytest.raises(ValueError, match="Cannot change column 'bids'"):
+        _invoke("Update", {"columns": [columns[0], changed]})
+
+
+def test_add_struct_column(catalog: Catalog) -> None:
+    """Struct columns added later get their own ids, and the update can be repeated."""
+    _invoke("Create", SCHEMA)
+    added = [{"name": "bids", "type": LEVELS}, {"name": "asks", "type": LEVELS}]
+    desired = {**SCHEMA, "columns": [*SCHEMA["columns"], *added]}
+    _invoke("Update", desired)
+    location = catalog.load_table(TABLE).metadata_location
+    assert len(_nested_ids(catalog)) == 15  # 5 from SCHEMA, 5 per added column
+    _invoke("Update", desired)
+    assert catalog.load_table(TABLE).metadata_location == location
+
+
+@pytest.mark.parametrize(
+    ("type_str", "expected"),
+    [
+        ("map<decimal(18,8),string>", "map<decimal(18, 8), string>"),
+        (
+            "Map<string, struct<Px: decimal(18,8), tags: list<string>>>",
+            "map<string, struct<1: Px: optional decimal(18, 8), 2: tags: optional list<string>>>",
+        ),
+        (
+            "struct<\n  a:struct<\n    b:map<int,\n fixed(4)>\n  >,\n  c:int\n>",
+            "struct<1: a: optional struct<1: b: optional map<int, fixed[4]>>, 2: c: optional int>",
+        ),
+    ],
+)
+def test_parse_nested_types(type_str: str, expected: str) -> None:
+    """Commas split only at the top level, and struct field names keep their case."""
+    assert str(parse_iceberg_type(type_str)) == expected
+
+
+@pytest.mark.parametrize(
+    "type_str",
+    [
+        "struct<>",
+        "struct<int>",
+        "struct<a:int,>",
+        "struct<a:decimal(1,0)>>",
+        "struct<a:nope>",
+        "map<int>",
+    ],
+)
+def test_parse_rejects_malformed_types(type_str: str) -> None:
+    """Malformed nested types fail instead of being partly parsed."""
+    with pytest.raises(ValueError, match=r"Unsupported Iceberg type|Expected"):
+        parse_iceberg_type(type_str)
 
 
 def test_update_removes_partition_and_sort_references(catalog: Catalog) -> None:

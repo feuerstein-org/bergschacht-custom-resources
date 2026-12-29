@@ -37,7 +37,10 @@ export interface IcebergColumn {
    * `fixed(l)`, `binary`
    *
    * **Complex types:**
-   * `list<element>`, `map<key,value>`
+   * `list<element>`, `map<key,value>`, `struct<name:type,...>`
+   *
+   * ⚠️ Struct fields are always optional. Required fields and doc comments inside a
+   * struct are not supported yet. `required` and `doc` apply only to the column itself.
    */
   readonly type: string;
 
