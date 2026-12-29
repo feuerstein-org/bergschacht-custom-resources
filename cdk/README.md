@@ -76,11 +76,19 @@ A rollback applies the previous definition:
 
 The Lambda runs only when the resource's properties change, so it does not detect changes made outside CDK. The next schema change reverts them, which includes deleting any column that someone added by hand. Make all schema changes in CDK.
 
+### Struct fields
+
+**Required fields and doc comments inside a `struct` are not supported yet.** Struct fields are always optional, so they can be null. `required` and `doc` apply only to the column itself, so describe the fields in the column's `doc`:
+
+```ts
+{ name: 'bids', type: 'list<struct<px:decimal(18,8),sz:decimal(18,8)>>', doc: 'Best first. px = price, sz = size' }
+```
+
 ### Unsupported changes
 
 These changes fail the deployment and leave the table unchanged:
 
 - Adding a required column to an existing table, or making an optional column required. To get a required column, add it as optional and fill in every row. Then make it required outside CDK, for example with PyIceberg's `update_schema(allow_incompatible_changes=True)`, and set `required: true` in CDK later.
-- Changing a type, except for [Iceberg type promotions](https://iceberg.apache.org/spec/#schema-evolution) such as `int` to `long`. You cannot change `list` and `map` types at all.
+- Changing a type, except for [Iceberg type promotions](https://iceberg.apache.org/spec/#schema-evolution) such as `int` to `long`. You cannot change `list`, `map`, and `struct` types at all.
 - Changing the table name, namespace, or table bucket of an existing `IcebergTable`.
 - Creating a table that already exists, for example one that an earlier stack retained.

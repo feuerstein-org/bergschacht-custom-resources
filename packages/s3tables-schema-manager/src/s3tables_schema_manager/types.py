@@ -35,7 +35,9 @@ from pyiceberg.types import (
     ListType,
     LongType,
     MapType,
+    NestedField,
     StringType,
+    StructType,
     TimestampType,
     TimestamptzType,
     TimeType,
@@ -68,7 +70,9 @@ def parse_iceberg_type(type_str: str) -> IcebergType:
     Parse an Iceberg type string into a pyiceberg :class:`IcebergType`.
 
     Supports all Iceberg primitive types, ``decimal(p,s)``, ``fixed(l)``,
-    ``list<element>``, and ``map<key,value>``.
+    ``list<element>``, ``map<key,value>``, and ``struct<name:type,...>``.
+    Struct fields are always optional (required fields and doc comments are not supported yet).
+    Field IDs are placeholders, which pyiceberg replaces when it creates the table or adds the column.
 
     Raises:
         ValueError: If the type string is not recognised.
@@ -82,25 +86,29 @@ def parse_iceberg_type(type_str: str) -> IcebergType:
         return _PRIMITIVE_TYPES[type_lower]()
 
     # --- decimal(precision, scale) ---
-    m = re.match(r"decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)", type_lower)
+    m = re.match(r"decimal\(\s*(\d+)\s*,\s*(\d+)\s*\)$", type_lower)
     if m:
         return DecimalType(precision=int(m.group(1)), scale=int(m.group(2)))
 
     # --- fixed(length) ---
-    m = re.match(r"fixed\(\s*(\d+)\s*\)", type_lower)
+    m = re.match(r"fixed\(\s*(\d+)\s*\)$", type_lower)
     if m:
         return FixedType(length=int(m.group(1)))
 
     # --- list<element_type> ---
-    m = re.match(r"list<(.+)>$", type_lower)
+    # Match on type_str from here on, because struct field names keep their case
+    m = re.match(r"list<(.+)>$", type_str, re.IGNORECASE | re.DOTALL)
     if m:
         element_type = parse_iceberg_type(m.group(1))
         return ListType(element_id=1, element=element_type, element_required=True)
 
     # --- map<key_type, value_type> ---
-    m = re.match(r"map<(.+)>$", type_lower)
+    m = re.match(r"map<(.+)>$", type_str, re.IGNORECASE | re.DOTALL)
     if m:
-        key_str, value_str = _split_type_pair(m.group(1))
+        parts = _split_top_level(m.group(1))
+        if len(parts) != 2:  # noqa: PLR2004
+            raise ValueError(f"Expected map<key,value>, got: {type_str}")
+        key_str, value_str = parts
         return MapType(
             key_id=1,
             key=parse_iceberg_type(key_str),
@@ -110,20 +118,39 @@ def parse_iceberg_type(type_str: str) -> IcebergType:
             value_required=False,
         )
 
+    # --- struct<name:type, ...> ---
+    m = re.match(r"struct<(.+)>$", type_str, re.IGNORECASE | re.DOTALL)
+    if m:
+        return _parse_struct(m.group(1))
+
     raise ValueError(f"Unsupported Iceberg type: {type_str}")
 
 
-def _split_type_pair(pair: str) -> tuple[str, str]:
-    """Split ``'K, V'`` respecting nested angle brackets."""
+def _parse_struct(fields_str: str) -> StructType:
+    """Parse the ``name:type, ...`` part of a struct."""
+    fields: list[NestedField] = []
+    for i, part in enumerate(_split_top_level(fields_str), 1):
+        field = re.match(r"([A-Za-z_]\w*)\s*:(.+)$", part, re.DOTALL)
+        if not field:
+            raise ValueError(f"Expected name:type in struct, got: '{part}'")
+        fields.append(NestedField(i, field.group(1), parse_iceberg_type(field.group(2)), required=False))
+    return StructType(*fields)
+
+
+def _split_top_level(text: str) -> list[str]:
+    """Split on commas that are not inside ``<>`` or ``()``."""
+    parts = [""]
     depth = 0
-    for i, ch in enumerate(pair):
-        if ch == "<":
+    for ch in text:
+        if ch in "<(":
             depth += 1
-        elif ch == ">":
+        elif ch in ">)":
             depth -= 1
-        elif ch == "," and depth == 0:
-            return pair[:i].strip(), pair[i + 1 :].strip()
-    raise ValueError(f"Cannot split type pair: {pair}")
+        if ch == "," and depth == 0:
+            parts.append("")
+        else:
+            parts[-1] += ch
+    return [part.strip() for part in parts]
 
 
 # ---------------------------------------------------------------------------

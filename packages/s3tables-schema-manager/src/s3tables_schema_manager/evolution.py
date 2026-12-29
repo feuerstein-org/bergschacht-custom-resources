@@ -8,12 +8,12 @@ desired definition, handling no-op cases is done by py-iceberg.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pyiceberg.schema import Schema
 from pyiceberg.table import Transaction
 from pyiceberg.transforms import VoidTransform
-from pyiceberg.types import NestedField
+from pyiceberg.types import IcebergType, ListType, MapType, NestedField, StructType
 
 if TYPE_CHECKING:
     from .models import ColumnDef, PartitionFieldDef, SortFieldDef
@@ -63,6 +63,19 @@ def apply_renames(txn: Transaction, columns: list[ColumnDef]) -> None:
             update.rename_column(old_name, new_name)
 
     logger.info("Renames staged")
+
+
+def _type_shape(iceberg_type: IcebergType) -> Any:
+    """Return a comparable form of a type, without the field ids and docs of nested fields."""
+    match iceberg_type:
+        case StructType():
+            return [(f.name, f.required, _type_shape(f.field_type)) for f in iceberg_type.fields]
+        case ListType():
+            return "list", _type_shape(iceberg_type.element_type)
+        case MapType():
+            return "map", _type_shape(iceberg_type.key_type), _type_shape(iceberg_type.value_type)
+        case _:
+            return str(iceberg_type)
 
 
 def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
@@ -115,7 +128,8 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
                     )
 
                 # Setting doc to None doesn't clear it, need to explicitly set to empty string
-                doc = col.doc if col.doc is not None else ""
+                # We also ignore nested docs
+                doc = "" if col.doc is None and existing.doc is not None else col.doc
 
                 # pyiceberg's update_column only accepts a `field_type` for columns whose
                 # *existing* type is primitive - it raises "Cannot change column type: ...
@@ -126,7 +140,7 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
                 if existing.field_type.is_primitive:
                     update.update_column(col.name, field_type=col_type, doc=doc)
                 else:
-                    if str(existing.field_type) != str(col_type):
+                    if _type_shape(existing.field_type) != _type_shape(col_type):
                         raise ValueError(
                             f"Cannot change column '{col.name}' from {existing.field_type} to "
                             f"{col.type} in place: Iceberg does not support evolving a complex "
@@ -136,7 +150,7 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
                             "(e.g. list<int> -> list<long>) are supported by Iceberg but are not "
                             "implemented by s3tables-schema-manager."
                         )
-                    # Identical type (modulo field ids): only the doc may have changed.
+                    # Identical type (modulo field ids and nested docs): only the doc may have changed.
                     update.update_column(col.name, doc=doc)
 
         # Remove columns not in the desired schema
