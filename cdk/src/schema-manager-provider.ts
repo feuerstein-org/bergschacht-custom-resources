@@ -5,16 +5,26 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
-import * as s3tables from '@aws-cdk/aws-s3tables-alpha';
 import { NagSuppressions } from 'cdk-nag';
 import { Construct } from 'constructs';
+
+/**
+ * The part of an S3 Table Bucket these constructs use.
+ * A `TableBucket` from `@aws-cdk/aws-s3tables-alpha` fits.
+ */
+export interface TableBucketRef {
+  /**
+   * The table bucket ARN.
+   */
+  readonly tableBucketArn: string;
+}
 
 export interface SchemaManagerProviderProps {
   /**
    * The S3 Table Bucket the managed tables belong to.
    * Used to scope IAM permissions.
    */
-  readonly tableBucket: s3tables.ITableBucket;
+  readonly tableBucket: TableBucketRef;
   /**
    * KMS key used for table bucket encryption.
    * The Lambda function is granted encrypt/decrypt.
@@ -106,6 +116,10 @@ export class SchemaManagerProvider extends Construct {
             'Action::kms:GenerateDataKey*',
             'Action::kms:ReEncrypt*',
           ],
+        },
+        {
+          id: 'AwsSolutions-L1',
+          reason: 'pyiceberg has no Python 3.15 wheels yet',
         },
       ],
       true

@@ -7,9 +7,7 @@
 Install the package with its CDK peer dependencies:
 
 ```sh
-pnpm add @feuerstein-org/s3tables-schema-manager \
-  aws-cdk-lib constructs \
-  @aws-cdk/aws-s3tables-alpha@2.267.0-alpha.0
+pnpm add @feuerstein-org/s3tables-schema-manager aws-cdk-lib constructs
 ```
 
 ## Usage

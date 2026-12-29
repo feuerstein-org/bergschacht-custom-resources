@@ -1,8 +1,19 @@
 import * as cdk from 'aws-cdk-lib/core';
-import * as s3tables from '@aws-cdk/aws-s3tables-alpha';
-import { Construct } from 'constructs';
+import { Construct, type IConstruct } from 'constructs';
 import type { IcebergSchemaDefinition } from './iceberg-schema.ts';
 import { validateSchemaDefinition } from './iceberg-schema.ts';
+import type { TableBucketRef } from './schema-manager-provider.ts';
+
+/**
+ * The part of an S3 Tables namespace these constructs use.
+ * A `Namespace` from `@aws-cdk/aws-s3tables-alpha` fits.
+ */
+export interface NamespaceRef extends IConstruct {
+  /**
+   * The namespace name.
+   */
+  readonly namespaceName: string;
+}
 
 export interface IcebergTableProps {
   /**
@@ -12,12 +23,12 @@ export interface IcebergTableProps {
   /**
    * The S3 Table Bucket that owns this table.
    */
-  readonly tableBucket: s3tables.ITableBucket;
+  readonly tableBucket: TableBucketRef;
   /**
    * The namespace the table belongs to.
    * The construct adds a dependency on this so the namespace exists first.
    */
-  readonly namespace: s3tables.INamespace;
+  readonly namespace: NamespaceRef;
   /**
    * Name of the Iceberg table.
    */
