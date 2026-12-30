@@ -41,6 +41,9 @@ export interface IcebergColumn {
    *
    * ⚠️ Struct fields are always optional. Required fields and doc comments inside a
    * struct are not supported yet. `required` and `doc` apply only to the column itself.
+   *
+   * ⚠️ Renaming a struct field deletes the old field and adds an empty one, because
+   * `renamedFrom` is not supported inside a struct yet.
    */
   readonly type: string;
 

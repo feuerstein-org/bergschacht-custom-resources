@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING, Any
 
 from pyiceberg.schema import Schema
 from pyiceberg.table import Transaction
+from pyiceberg.table.update.schema import UpdateSchema
 from pyiceberg.transforms import VoidTransform
-from pyiceberg.types import IcebergType, ListType, MapType, NestedField, StructType
+from pyiceberg.types import IcebergType, ListType, MapType, NestedField, PrimitiveType, StructType
 
 if TYPE_CHECKING:
     from .models import ColumnDef, PartitionFieldDef, SortFieldDef
@@ -93,53 +94,60 @@ def apply_schema(txn: Transaction, columns: list[ColumnDef]) -> None:
     * ``required`` / ``optional`` transitions are applied.
     * Documentation is updated.
     * Columns present in the table but **absent** from *columns* are **deleted**.
+
+    The same applies to the fields of nested structs. Field order is ignored.
     """
-    current_fields = {field.name: field for field in txn.table_metadata.schema().fields}
-    desired_names: set[str] = set()
-
     with txn.update_schema() as update:
-        for col in columns:
-            desired_names.add(col.name)
-            col_type = col.iceberg_type
-
-            if col.name not in current_fields:
-                logger.info("Adding column %s (%s)", col.name, col.type)
-                update.add_column(col.name, col_type, doc=col.doc, required=col.required)
-            else:
-                existing = current_fields[col.name]
-
-                # Setting doc to None doesn't clear it, need to explicitly set to empty string
-                doc = "" if col.doc is None and existing.doc is not None else col.doc
-
-                # pyiceberg's update_column only accepts a `field_type` for columns whose
-                # *existing* type is primitive - it raises "Cannot change column type: ...
-                # is not a primitive" for any non-primitive (list/map/struct) column, even
-                # when the type is unchanged. The Iceberg spec likewise has no in-place type
-                # evolution for complex types. So only feed `field_type` to pyiceberg for
-                # primitive columns, for complex columns we reconcile nullability and docs only.
-                if existing.field_type.is_primitive:
-                    update.update_column(col.name, field_type=col_type, required=col.required, doc=doc)
-                else:
-                    if _type_shape(existing.field_type) != _type_shape(col_type):
-                        raise ValueError(
-                            f"Cannot change column '{col.name}' from {existing.field_type} to "
-                            f"{col.type} in place: Iceberg does not support evolving a complex "
-                            "(list/map/struct) column's type as a unit. To apply this change, "
-                            "drop the column and re-add it with the new type - note this "
-                            "discards the column's existing data. Type promotions for complex types "
-                            "(e.g. list<int> -> list<long>) are supported by Iceberg but are not "
-                            "implemented by s3tables-schema-manager."
-                        )
-                    # Identical type (modulo field ids and nested docs): only nullability or the doc may have changed.
-                    update.update_column(col.name, required=col.required, doc=doc)
-
-        # Remove columns not in the desired schema
-        for name in current_fields:
-            if name not in desired_names:
-                logger.info("Deleting column %s (absent from desired schema)", name)
-                update.delete_column(name)
+        _update_struct(update, (), txn.table_metadata.schema().as_struct(), build_initial_schema(columns).as_struct())
 
     logger.info("Schema staged")
+
+
+def _update_struct(update: UpdateSchema, path: tuple[str, ...], current: StructType, desired: StructType) -> None:
+    """Add, update and delete the fields of the struct at *path*. An empty path is the table itself."""
+    current_fields = {field.name: field for field in current.fields}
+    for field in desired.fields:
+        field_path = (*path, field.name)
+        if existing := current_fields.pop(field.name, None):
+            _update_field(update, field_path, existing, field)
+        else:
+            logger.info("Adding column %s (%s)", ".".join(field_path), field.field_type)
+            update.add_column(field_path, field.field_type, doc=field.doc, required=field.required)
+
+    # Remove fields not in the desired schema
+    # TODO: Support `renamedFrom`, `doc` and `required` for struct fields, by letting `type` be an object
+    # as well as a string. Until then, renaming a struct field deletes it and adds an empty one.
+    for name in current_fields:
+        logger.info("Deleting column %s (absent from desired schema)", ".".join((*path, name)))
+        update.delete_column((*path, name))
+
+
+def _update_field(update: UpdateSchema, path: tuple[str, ...], current: NestedField, desired: NestedField) -> None:
+    """Update a single field, including everything nested inside its type."""
+    new_type = None
+    match current.field_type, desired.field_type:
+        case StructType() as old, StructType() as new:
+            _update_struct(update, path, old, new)
+        case ListType() as old, ListType() as new:
+            _update_field(update, (*path, "element"), old.element_field, new.element_field)
+        # Iceberg does not allow any change to map keys
+        case MapType() as old, MapType() as new if _type_shape(old.key_type) == _type_shape(new.key_type):
+            _update_field(update, (*path, "value"), old.value_field, new.value_field)
+        case PrimitiveType(), PrimitiveType():
+            # pyiceberg only accepts a new type for primitives, and checks that the promotion is valid
+            new_type = desired.field_type
+        case old, new:
+            raise ValueError(
+                f"Cannot change '{'.'.join(path)}' from {old} to {new} in place. To apply this change, "
+                "drop it and re-add it with the new type - note this discards its existing data."
+            )
+
+    doc = desired.doc
+    # Setting doc to None doesn't clear it, need to explicitly set to empty string.
+    # Docs inside a type cannot be declared yet, so leave those alone.
+    if doc is None and current.doc is not None and len(path) == 1:
+        doc = ""
+    update.update_column(path, field_type=new_type, required=desired.required, doc=doc)
 
 
 def cleanup_stale_references(txn: Transaction, desired_column_names: set[str]) -> None:

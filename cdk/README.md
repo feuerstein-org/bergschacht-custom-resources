@@ -78,6 +78,8 @@ The Lambda runs only when the resource's properties change, so it does not detec
 
 **Required fields and doc comments inside a `struct` are not supported yet.** Struct fields are always optional, so they can be null. `required` and `doc` apply only to the column itself, so describe the fields in the column's `doc`:
 
+**WARNING**: `renamedFrom` is not supported inside a `struct` yet. If you rename a struct field, the Lambda deletes the old field and adds an empty one!
+
 ```ts
 { name: 'bids', type: 'list<struct<px:decimal(18,8),sz:decimal(18,8)>>', doc: 'Best first. px = price, sz = size' }
 ```
@@ -87,6 +89,6 @@ The Lambda runs only when the resource's properties change, so it does not detec
 These changes fail the deployment and leave the table unchanged:
 
 - Adding a required column to an existing table, or making an optional column required. To get a required column, add it as optional and fill in every row. Then make it required outside CDK, for example with PyIceberg's `update_schema(allow_incompatible_changes=True)`, and set `required: true` in CDK later.
-- Changing a type, except for [Iceberg type promotions](https://iceberg.apache.org/spec/#schema-evolution) such as `int` to `long`. You cannot change `list`, `map`, and `struct` types at all.
+- Changing a type, except for [Iceberg type promotions](https://iceberg.apache.org/spec/#schema-evolution) such as `int` to `long`. Promotions also work inside `list`, `map`, and `struct` types, but you cannot change map keys at all.
 - Changing the table name, namespace, or table bucket of an existing `IcebergTable`.
 - Creating a table that already exists, for example one that an earlier stack retained.

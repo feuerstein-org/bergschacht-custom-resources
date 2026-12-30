@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 from pyiceberg.catalog import Catalog
 from pyiceberg.catalog.memory import InMemoryCatalog
-from pyiceberg.exceptions import TableAlreadyExistsError
+from pyiceberg.exceptions import TableAlreadyExistsError, ValidationError
 from pyiceberg.types import IntegerType
 from s3tables_schema_manager import handler as module
 from s3tables_schema_manager.types import parse_iceberg_type
@@ -126,7 +126,7 @@ def _nested_ids(catalog: Catalog) -> list[int]:
 
 
 def test_struct_column(catalog: Catalog) -> None:
-    """A struct column is created, left alone when unchanged, and accepts only doc changes."""
+    """A struct column is created, left alone when unchanged, and keeps its ids when the doc changes."""
     # `id` comes first so that the nested ids differ from the parser's placeholders
     columns = [{"name": "id", "type": "string"}, {"name": "bids", "type": LEVELS}]
     _invoke("Create", {"columns": columns})
@@ -146,10 +146,63 @@ def test_struct_column(catalog: Catalog) -> None:
     with catalog.load_table(TABLE).update_schema() as update:
         update.update_column(("bids", "element", "px"), doc="Price")  # added outside CDK
     _invoke("Update", {"columns": columns})
+    assert catalog.load_table(TABLE).schema().find_field("bids.element.px").doc == "Price"
 
-    changed = {"name": "bids", "type": LEVELS.replace("n:int", "n:long")}
-    with pytest.raises(ValueError, match="Cannot change column 'bids'"):
-        _invoke("Update", {"columns": [columns[0], changed]})
+
+@pytest.mark.parametrize(
+    ("old", "new", "changed", "deleted"),
+    [
+        ("struct<a:int,b:int>", "struct<c:string,a:long>", {"col.a": "long", "col.c": "string"}, "col.b"),
+        (
+            "list<struct<px:decimal(10,2),n:int>>",
+            "list<struct<px:decimal(12,2),v:struct<x:int>>>",
+            {"col.element.px": "decimal(12, 2)", "col.element.v.x": "int"},
+            "col.element.n",
+        ),
+        (
+            "map<struct<k:int>,struct<a:int,b:int>>",
+            "map<struct<k:int>,struct<a:long>>",
+            {"col.value.a": "long"},
+            "col.value.b",
+        ),
+        ("list<int>", "list<long>", {"col.element": "long"}, None),
+    ],
+)
+def test_update_evolves_nested_fields(
+    catalog: Catalog, old: str, new: str, changed: dict[str, str], deleted: str | None
+) -> None:
+    """Nested fields are added, promoted and deleted, and the remaining ones keep their ids and with it the data."""
+    _invoke("Create", {"columns": [{"name": "col", "type": old}]})
+    before = catalog.load_table(TABLE).schema()
+    _invoke("Update", {"columns": [{"name": "col", "type": new}]})
+    table = catalog.load_table(TABLE)
+    schema = table.schema()
+
+    _nested_ids(catalog)  # No duplicate ids
+    assert {name: str(schema.find_field(name).field_type) for name in changed} == changed
+    assert set(before.column_names) - set(schema.column_names) == ({deleted} if deleted else set())
+    for name in set(before.column_names) & set(schema.column_names):
+        assert schema.find_field(name).field_id == before.find_field(name).field_id
+
+    _invoke("Update", {"columns": [{"name": "col", "type": new}]})
+    assert catalog.load_table(TABLE).metadata_location == table.metadata_location
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "error"),
+    [
+        ("struct<a:long>", "struct<a:int>", r"Cannot change column type: col\.a"),
+        ("list<struct<a:int>>", "list<struct<a:list<int>>>", r"Cannot change 'col\.element\.a'"),
+        ("map<int,int>", "map<long,int>", "Cannot change 'col'"),
+    ],
+)
+def test_update_rejects_invalid_nested_changes(catalog: Catalog, old: str, new: str, error: str) -> None:
+    """Changes that Iceberg does not allow fail and leave the table unchanged."""
+    _invoke("Create", {"columns": [{"name": "col", "type": old}]})
+    location = catalog.load_table(TABLE).metadata_location
+    with pytest.raises((ValueError, ValidationError), match=error):
+        _invoke("Update", {"columns": [{"name": "col", "type": new}, {"name": "extra", "type": "int"}]})
+    assert catalog.load_table(TABLE).metadata_location == location
 
 
 def test_add_struct_column(catalog: Catalog) -> None:
